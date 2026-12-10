@@ -84,6 +84,26 @@ if signal and re.fullmatch(r"https://github\.com/" + re.escape(owner) + r"/[A-Za
     prompt += "Lead with this signal: " + signal
 elif routine_file and os.path.isfile(routine_file) and not os.path.islink(routine_file):
     prompt += f"Lead with this signal: {signal}. This run is that routine: read {routine_file} and follow it as your task."
+else:
+    # No signal led the prompt (a scheduled or clock run with nothing to act on): an L4 role's goals file does, by
+    # its path only (airlock-actions#75; Matthew, 2026-11-11: "make this standard behavior if you include a goals
+    # list in the roles"). The file is reviewed policy text like a routine, so it counts only as a regular file inside
+    # the policy checkout at this commit, and the prompt names it without copying a word of it.
+    goals = doc.get("goals")
+    why = ""
+    if goals is None:
+        pass
+    elif not isinstance(goals, str) or not re.fullmatch(r"[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", goals) or ".." in goals.split("/"):
+        why = "goals: is not a relative path inside the policy repo"
+    elif os.path.islink(goals) or not os.path.isfile(goals):
+        why = f"{goals} is not a regular file at this commit"
+    elif os.path.commonpath([os.path.realpath(goals), os.path.realpath(".")]) != os.path.realpath("."):
+        why = f"{goals} resolves outside the policy repo"
+    else:
+        prompt += (f"This run has no signal: read {goals} and work its highest-ranked goal that is not yet met. Name "
+                   f"that goal under ## Signal in every pull request you open, and stop after one change.")
+    if why:
+        print(f"{role}: goals not used for this unsignalled run: {why}")
 if selected['provider'] == 'codex':
     prompt += (" Use individual literal shell commands: no pipelines, redirection, command substitutions or multiline shell. "
                "Read files with cat, head, tail, rg, ls or sed -n START,ENDp. Other commands must match run.bash. "
