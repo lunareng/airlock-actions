@@ -195,10 +195,28 @@ jobs:
               if [ "$how" = write ]; then tok="$GH_TOKEN"; else tok="$READ_TOKEN"; fi
               GH_TOKEN="$tok" git clone --depth 50 --quiet "https://github.com/$repo.git" "repos/${repo#*/}"
             done
+      # The read-only token reaches the agent too, through one command: `gh-read` is gh on that token, for the
+      # repositories under run.clone the role doesn't write (their pull requests and issues, not only their code;
+      # lunareng/lunar-devlog#2). The role's file allows it like any command (`run.bash`). Nothing is written when
+      # the run has no read-only token, so `gh-read` then isn't there.
+      - name: gh-read (gh on the read-only token)
+        env:
+          READ_TOKEN: ${{ steps.app.outputs.read-token }}
+        run: |
+          [ -n "$READ_TOKEN" ] || exit 0
+          bin="$RUNNER_TEMP/airlock-bin"
+          mkdir -p "$bin"
+          printf '%s\n' '#!/bin/sh' \
+            '# gh on the run'"'"'s read-only token: the repositories under run.clone that the role does not write.' \
+            '[ -n "$READ_TOKEN" ] || { echo "gh-read: this run has no read-only token" >&2; exit 1; }' \
+            'GH_TOKEN="$READ_TOKEN" exec gh "$@"' > "$bin/gh-read"
+          chmod 755 "$bin/gh-read"
+          echo "$bin" >> "$GITHUB_PATH"
       - name: run the brief
         uses: lunareng/airlock-actions/agent@01d8df232ec19af32302886c04763aa57bc6cf3f # launcher source in this PR
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          READ_TOKEN: ${{ steps.app.outputs.read-token }}
         with:
           plan-path: ${{ runner.temp }}/plan.json
           provider: ${{ steps.plan.outputs.provider }}

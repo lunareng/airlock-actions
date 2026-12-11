@@ -112,6 +112,26 @@ r, _, tmp = step(SESSIONS, repo, SESSIONS=json.dumps({"board": {"token": "a\nEVI
 assert r.returncode == 1 and (not Path(tmp, "env").exists() or "EVIL" not in Path(tmp, "env").read_text())
 print("ok  each MCP session reaches Claude Code's env by the name mcp.json uses; a missing or odd one stops the run")
 
+# gh-read: gh on the read-only token, written only when the run has one, and on the PATH for the agent's step.
+GH_READ = RUN["gh-read (gh on the read-only token)"]["run"]
+fake = tempfile.mkdtemp()
+Path(fake, "gh").write_text('#!/bin/sh\necho "token=$GH_TOKEN args=$*"\n')
+os.chmod(Path(fake, "gh"), 0o755)
+r, _, tmp = step(GH_READ, repo, READ_TOKEN="", GITHUB_PATH=str(Path(tempfile.mkdtemp(), "path")))
+assert r.returncode == 0 and not Path(tmp, "airlock-bin").exists()
+gpath = Path(tempfile.mkdtemp(), "path")
+r, _, tmp = step(GH_READ, repo, READ_TOKEN="ghs_READ", GITHUB_PATH=str(gpath))
+assert r.returncode == 0 and gpath.read_text() == f"{tmp}/airlock-bin\n" and "ghs_READ" not in r.stdout + r.stderr
+helper = Path(tmp, "airlock-bin", "gh-read")
+env = {**os.environ, "PATH": fake + ":" + os.environ["PATH"], "GH_TOKEN": "ghs_WRITE", "READ_TOKEN": "ghs_READ"}
+g = subprocess.run([str(helper), "pr", "list", "--repo", "acme/web"], env=env, capture_output=True, text=True)
+assert g.returncode == 0 and g.stdout == "token=ghs_READ args=pr list --repo acme/web\n", g.stdout + g.stderr
+g = subprocess.run([str(helper), "pr", "list"], env={**env, "READ_TOKEN": ""}, capture_output=True, text=True)
+assert g.returncode == 1 and "no read-only token" in g.stderr and "ghs_WRITE" not in g.stdout
+agent = RUN["run the brief"]["env"]
+assert agent["READ_TOKEN"] == "${{ steps.app.outputs.read-token }}" and agent["GH_TOKEN"] == "${{ steps.app.outputs.token }}"
+print("ok  gh-read runs gh on the read-only token, never the role's, and exists only when the run has one")
+
 # The file's rules: every action pinned to a commit, no expression expanded inside a script, the run after the plan.
 text = (ROOT / ".github" / "workflows" / "role.yml").read_text()
 for job in WF["jobs"].values():
