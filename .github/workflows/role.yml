@@ -195,15 +195,20 @@ jobs:
               if [ "$how" = write ]; then tok="$GH_TOKEN"; else tok="$READ_TOKEN"; fi
               GH_TOKEN="$tok" git clone --depth 50 --quiet "https://github.com/$repo.git" "repos/${repo#*/}"
             done
-      # The read-only token reaches the agent too, through one command: `gh-read` is gh on that token, for the
-      # repositories under run.clone the role doesn't write (their pull requests and issues, not only their code;
-      # lunareng/lunar-devlog#2). The role's file allows it like any command (`run.bash`). Nothing is written when
-      # the run has no read-only token, so `gh-read` then isn't there.
-      - name: gh-read (gh on the read-only token)
+      # The read-only token reaches the agent only for a role whose file declares `run.clone_reads` (Mint then adds
+      # those reads to the token, lunareng/airlock#293), through one command: `gh-read` is gh on that token, for the
+      # repositories under run.clone the role doesn't write (lunareng/lunar-devlog#2). The role's file allows it like
+      # any command (`run.bash`). Any other role's agent never sees the token, and `gh-read` isn't there.
+      - name: gh-read (gh on the read-only token, for a role that declares run.clone_reads)
+        id: ghread
         env:
           READ_TOKEN: ${{ steps.app.outputs.read-token }}
+          ROLE: ${{ inputs.role }}
         run: |
           [ -n "$READ_TOKEN" ] || exit 0
+          python -I -c 'import os, sys, yaml
+          run = (yaml.safe_load(open("roles/" + os.environ["ROLE"] + "/role.yaml")) or {}).get("run") or {}
+          sys.exit(0 if isinstance(run, dict) and run.get("clone_reads") else 1)' || exit 0
           bin="$RUNNER_TEMP/airlock-bin"
           mkdir -p "$bin"
           printf '%s\n' '#!/bin/sh' \
@@ -212,11 +217,12 @@ jobs:
             'GH_TOKEN="$READ_TOKEN" exec gh "$@"' > "$bin/gh-read"
           chmod 755 "$bin/gh-read"
           echo "$bin" >> "$GITHUB_PATH"
+          echo "on=true" >> "$GITHUB_OUTPUT"
       - name: run the brief
         uses: lunareng/airlock-actions/agent@01d8df232ec19af32302886c04763aa57bc6cf3f # launcher source in this PR
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          READ_TOKEN: ${{ steps.app.outputs.read-token }}
+          READ_TOKEN: ${{ steps.ghread.outputs.on == 'true' && steps.app.outputs.read-token || '' }}
         with:
           plan-path: ${{ runner.temp }}/plan.json
           provider: ${{ steps.plan.outputs.provider }}
