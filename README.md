@@ -149,6 +149,7 @@ floors:
 `lunareng/airlock-actions/.github/workflows/role.yml` is one whole role run, so a role's workflow in your policy repo is only its triggers and this call. It reads `roles/<role>/role.yaml` at the run's commit:
 - the run's token, MCP sessions and telemetry from Airlock;
 - the repositories it clones (on its token for those it writes to, on a read-only token for the rest);
+- `gh-read`, gh on that read-only token, so the agent can read the pull requests and issues of the repositories it only clones (allow it in `run.bash` like any command);
 - its model, turns, allowed tools and minutes.
 
 ```yaml
