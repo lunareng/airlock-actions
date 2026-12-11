@@ -109,6 +109,36 @@ r, errors = check(d)
 assert r.returncode == 0, ("without --base, the same loosening is no problem: it waits for the owner, not the schema", errors)
 print("ok  with --base, a loosened level or a removed carve-out is a problem")
 
+# A role's read-only token widened (run.clone_reads, or a new repository it applies to) waits for the owner too; the
+# same reads, a read on a repository the role writes, or reads taken away are no problem (lunareng/airlock#293).
+READS = GOOD + "run:\n  model: x\n  clone: [acme/api, acme/web]\n"
+d = repo({**BASE, "roles/triage/role.yaml": READS})
+run = lambda *a: subprocess.run(a, cwd=d, check=True, capture_output=True, text=True)  # noqa: E731
+run("git", "init", "-q", "-b", "main")
+run("git", "add", "-A")
+run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")
+role = Path(d, "roles/triage/role.yaml")
+role.write_text(READS.replace("  clone: [acme/api, acme/web]\n", "  clone: [acme/api, acme/web]\n  clone_reads: [pull_requests]\n"))
+r, errors = check(d, "--base", "HEAD")
+msgs = "\n".join(errors)
+assert r.returncode == 1 and "run.clone_reads adds pull_requests read on acme/web" in msgs and "acme/api" not in msgs, msgs
+run("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-am", "reads")
+r, errors = check(d, "--base", "HEAD")
+assert r.returncode == 0, errors
+role.write_text(role.read_text().replace("[acme/api, acme/web]", "[acme/api, acme/web, acme/docs]"))
+r, errors = check(d, "--base", "HEAD")
+msgs = "\n".join(errors)
+assert "run.clone_reads adds pull_requests read on acme/docs" in msgs and "acme/web" not in msgs, msgs
+role.write_text(READS)
+r, errors = check(d, "--base", "HEAD")
+assert r.returncode == 0, ("taking a read away is a tightening", errors)
+Path(d, "roles/new/role.yaml").parent.mkdir(parents=True)
+Path(d, "roles/new/role.yaml").write_text(READS.replace("role: triage", "role: new").replace("  clone: [acme/api, acme/web]\n", "  clone: [acme/api, acme/web]\n  clone_reads: [pull_requests]\n"))
+Path(d, "roles/new/BRIEF.md").write_text("x")
+r, errors = check(d, "--base", "HEAD")
+assert "roles/new/role.yaml" in "\n".join(errors) and "acme/web" in "\n".join(errors), errors
+print("ok  with --base, a read a role's run.clone_reads adds is a problem; the same reads, or fewer, are not")
+
 r, errors = check(repo({**BASE, "roles/scribe/role.yaml": BAD.replace("scribe\nlevel", "scribe\n,evil: x\nlevel")}))
 assert all("\n" not in e for e in errors)
 print("ok  every annotation is one line")

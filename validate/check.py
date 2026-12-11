@@ -6,7 +6,7 @@ sets (`floors:`, read by the gate's own code, so the two can't disagree).
   check.py --airlock <origin> --owner <org> [--base <git ref>]
     Run in the policy repo's checkout. Each problem is one `::error file=<path>,line=<n>::<message>`; the exit code is 1
     if there are any, and `problems=<count>` goes to $GITHUB_OUTPUT. With --base, a level loosened since that commit, or
-    a carve-out removed, is a problem too (it waits for the human owner).
+    a carve-out removed, or a read a role's run.clone_reads adds, is a problem too (it waits for the human owner).
 
 What it checks, beyond the schema:
   config.yaml        its `floors` (optional): actions and paths only, each a level from L1 to L4, and none looser than
@@ -221,6 +221,29 @@ def check_loosening(rel: str, doc: dict, base: str, root: Path, index, problems:
             problems.add(rel, 1, f"carve-out {key[6:]} removed; a loosening waits for the human owner")
 
 
+def role_reads(doc: dict) -> set[tuple[str, str]]:
+    """(permission, repository) for every read a role's file adds to its read-only token: `run.clone_reads` on each
+    repository under `run.clone` that `writes.repos` doesn't list (Mint's ReadGrantFor, lunareng/airlock#293)."""
+    run = doc.get("run") if isinstance(doc.get("run"), dict) else {}
+    reads = run.get("clone_reads") if isinstance(run.get("clone_reads"), list) else []
+    clone = run.get("clone") if isinstance(run.get("clone"), list) else []
+    writes = doc.get("writes") if isinstance(doc.get("writes"), dict) else {}
+    wrote = set(writes.get("repos") or []) if isinstance(writes.get("repos"), list) else set()
+    return {(str(p), str(r)) for p in reads for r in clone if r not in wrote}
+
+
+def check_role_loosening(rel: str, doc: dict, base: str, root: Path, problems: Problems) -> None:
+    """A read a role's file adds since `base` (a new clone_reads value, or a new repository it applies to) is a
+    widening, so it waits for the human owner like a loosened level. A new role file is compared with nothing."""
+    try:
+        old = subprocess.check_output(["git", "-C", str(root), "show", f"{base}:{rel}"], stderr=subprocess.DEVNULL)
+    except subprocess.CalledProcessError:
+        old = b""
+    before = yaml.safe_load(old) if old else {}
+    for perm, repo in sorted(role_reads(doc) - role_reads(before if isinstance(before, dict) else {})):
+        problems.add(rel, 1, f"run.clone_reads adds {perm} read on {repo}; a widening waits for the human owner")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--airlock", required=True)
@@ -257,6 +280,8 @@ def main() -> int:
             continue
         schema_problems(doc, role_schema, rel, index, problems)
         check_role(doc, rel, path.parent.name, a.owner, known, root, index, problems)
+        if a.base:
+            check_role_loosening(rel, doc, a.base, root, problems)
     problems.print()
     n = len(problems.items)
     if os.environ.get("GITHUB_OUTPUT"):
