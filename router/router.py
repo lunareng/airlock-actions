@@ -132,6 +132,7 @@ OVERRIDE_REASON_RE = re.compile(r"^\s*Override:\s*(\S.*?)\s*$", re.M | re.I)
 REVIEWER_LOGIN = "claude[bot]"  # the review action's verdicts (lunareng/airlock-actions review) come from Claude's App
 ANSWER_RE = re.compile(r"\b(\d+|all)\s*[:.)-]?\s*(yes|no|y|n)\b", re.I)
 GATE_WORKFLOW = ".github/workflows/autonomy-gate.yml"
+RERUN_DAYS = 30   # GitHub re-runs a workflow run only within 30 days of its creation (HTTP 403 after)
 REVIEW_WORKFLOW = ".github/workflows/claude-review.yml"
 REVIEW_JOB = "claude-review"
 FOLLOW_MARK = "<!-- router:follow-through head={sha} why={why} -->"
@@ -1069,10 +1070,11 @@ def gate_policy_changes(log: list[tuple[datetime, list[str]]], repos: list[str],
     return out
 
 
-def gate_rerun_plan(pr: dict, runs: list[dict], changed_at: datetime) -> dict | None:
+def gate_rerun_plan(pr: dict, runs: list[dict], changed_at: datetime, now: datetime | None = None) -> dict | None:
     """Whether one open PR's gate needs a re-run since the policy commit at `changed_at`: {"rerun": run id},
     {"skip": why}, or None. A gate run on the head that started after the commit already read today's main (or is
-    reading it); a run still going can't be re-run yet, so the next pass looks again."""
+    reading it); a run still going can't be re-run yet, so the next pass looks again. GitHub refuses to re-run a run
+    created more than RERUN_DAYS before `now`, so that one is a skip, not a refused write that fails every pass."""
     head = (pr.get("head") or {}).get("sha")
     gate = [r for r in runs if str(r.get("path", "")).split("@")[0] == GATE_WORKFLOW and r.get("head_sha") == head]
     if any(ts(r.get("run_started_at") or r["created_at"]) >= changed_at for r in gate):
@@ -1082,6 +1084,8 @@ def gate_rerun_plan(pr: dict, runs: list[dict], changed_at: datetime) -> dict | 
         return {"skip": f"no autonomy-gate (pull_request) run on {str(head)[:7]}"}
     if on_pr[-1].get("status") != "completed":
         return None
+    if now and now - ts(on_pr[-1]["created_at"]) > timedelta(days=RERUN_DAYS):
+        return {"skip": f"run {on_pr[-1]['id']} is past GitHub's {RERUN_DAYS}-day re-run limit; a push to the PR re-scores it"}
     return {"rerun": on_pr[-1]["id"]}
 
 
@@ -1539,7 +1543,7 @@ def main() -> int:
             for pr in gh.get(f"repos/{repo}/pulls", state="open", per_page=100):
                 n = pr["number"]
                 runs = gh.get(f"repos/{repo}/actions/runs", head_sha=pr["head"]["sha"], per_page=100)
-                plan = gate_rerun_plan(pr, runs.get("workflow_runs", []) if isinstance(runs, dict) else [], changed[repo])
+                plan = gate_rerun_plan(pr, runs.get("workflow_runs", []) if isinstance(runs, dict) else [], changed[repo], now)
                 if not plan:
                     continue
                 if "skip" in plan:

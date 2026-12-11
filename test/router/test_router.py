@@ -518,6 +518,12 @@ assert gate_rerun_plan(_pr, [_run(1, path=".github/workflows/autonomy-gate.yml@r
 assert gate_rerun_plan(_pr, [_run(1, status="in_progress")], _when) is None, "a run still going can't be re-run: the next pass looks again"
 # The re-run's own start time is the marker: once it started, the next pass writes nothing.
 assert gate_rerun_plan(_pr, [{**_run(2), "run_started_at": "2026-10-30T12:10:00Z"}], _when) is None
+# GitHub refuses a re-run of a run created over 30 days ago, so that PR is listed, not a refused write each pass.
+_old = _run(4, started="2026-09-29T11:00:00Z")
+assert gate_rerun_plan(_pr, [_old], _when, _at("2026-10-30T12:00:00")) == \
+    {"skip": "run 4 is past GitHub's 30-day re-run limit; a push to the PR re-scores it"}
+assert gate_rerun_plan(_pr, [_old], _when, _at("2026-10-29T10:00:00")) == {"rerun": 4}, "inside 30 days: re-run"
+assert gate_rerun_plan(_pr, [_old], _when) == {"rerun": 4}, "no clock given: no age check"
 # Each repo the rule re-runs in needs Actions write, which the router's token has only on its writes.repos.
 _router_file = _yaml.safe_load((FIX / "roles" / "router" / "role.yaml").read_text())
 assert _router_file["writes"]["dispatch"] is True, "a re-run needs the Actions write that dispatch grants"
