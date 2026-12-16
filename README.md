@@ -57,99 +57,12 @@ jobs:
 | `telemetry` | `true` when Claude Code's telemetry env was exported to the later steps; `false` when the tenant's telemetry is off. |
 | `warnings` | What a live run of this role would meet, as Airlock says in a shadow run (a server no owner has connected, for example), as a JSON list of strings; `[]` when there's nothing. Each also shows as a warning annotation titled `Airlock`; none fails the step. |
 
-## The gate
-
-`lunareng/airlock-actions/gate` is the autonomy gate every repository runs on its pull requests. It scores the PR's level from the paths it touches, its `AUTONOMY.yaml` and its file in your policy repo (the stricter of the two), and labels it `level:Lx`. It fails an agent's L1 or L2 PR until your human owner approves its current commit, and says why on the Checks tab.
-
-It reads your policy repo through Airlock, so the workflow must be `.github/workflows/autonomy-gate.yml` and its job must be named `autonomy-gate`:
-
-```yaml
-name: autonomy gate
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, edited, auto_merge_enabled, auto_merge_disabled]
-  pull_request_review:
-    types: [submitted, dismissed]
-permissions:
-  contents: read
-  pull-requests: write
-  id-token: write   # the OIDC token Airlock reads the policy for
-  actions: write    # a review re-runs the push-time job, so the PR keeps one autonomy-gate row
-jobs:
-  gate:
-    name: autonomy-gate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: lunareng/airlock-actions/gate@v1
-```
-
-| Input | Default | |
-| --- | --- | --- |
-| `airlock-url` | `https://airlock.lunareng.com` | Airlock's origin. The policy read and the head commit's stamp both come from it. |
-| `rerun-wait-seconds` | `300` | On a review, how long to wait for a push-time run still going. |
-
-| Output | |
-| --- | --- |
-| `level` | The PR's level, `L1` to `L4`. |
-| `passed` | `true` or `false` once the level is computed; empty if the gate stopped before. |
-
-### Airlock's App
-
-Every role on Airlock opens its PRs as one App. A PR that App opened is an agent's, in every repository of every tenant: it needs Airlock's stamp crediting a role with its head commit, and at L1 or L2 your owner's approval. Your `config.yaml` needs nothing for this. Airlock names its own App in the policy read (`appLogin` in `POST /v1/read`), and the gate takes the login from there and the stamp from the same Airlock (lunareng/airlock#251).
-
-- An Airlock that answers no `appLogin` fails the gate for every PR, with a message naming lunareng/airlock#251. The gate never falls back to scoring the App's PR as a person's.
-- `config.yaml` may still have an `airlock:` block, which other actions read. An `airlock.app_login` there must be Airlock's own App login; any other fails the gate. An `airlock.url` that isn't the `airlock-url` input is not used, and the log says so. `airlock.stamp_wait_seconds` (default 120, at most 600) is how long the gate waits for a stamp.
-
-### Separation of duties
-
-When your owner's approval is what passes an agent's PR, the gate checks it against who started the run that pushed the head commit (the `startedBy` in Airlock's stamp) and who authored that commit. Set it in your policy repo's `config.yaml`:
-
-```yaml
-separation_of_duties: required   # or recorded, the default
-```
-
-- **`required`:** the approval doesn't count when your owner started that run, authored the commit, or the gate can't tell. It can't tell when the stamp has no `startedBy` (a PR not opened by Airlock's App, a re-run, a run Airlock no longer has), when GitHub links the commit's author to no account, or when `human_owner` isn't one person's login (a team). A commit pushed by a run your owner didn't start (a scheduled run, or one someone else dispatched), then their approval of it, passes.
-- **`recorded`:** the approval counts, and the job summary says when the approver also started the run or authored the commit, or when the gate couldn't tell.
-- Any other value fails the gate, with no level, so a typo can't turn `required` into `recorded`.
-
-## Floors
-
-A floor is the loosest level something may ever be, whatever a repository's policy says. The gate and validate both read yours from `floors:` in your policy repo's `config.yaml`:
-
-```yaml
-floors:
-  actions:            # an action's level in repos/*.yaml (validate)
-    delete_data: L1
-    change_policy: L2
-    send: L2
-  paths:              # a path containing the word, in any case, anywhere in it (the gate and validate)
-    secrets: L1
-    payments: L2
-```
-
-- **A path floor is a word, matched as a substring of the whole path, lowercased.** `payments: L2` holds `src/Payments/charge.ts` and `docs/prepayments.md` at L2 or stricter. A word catches more than you might mean, so choose words that only name what you mean to hold.
-- **The gate holds paths;** validate holds both kinds: no `actions.<name>` and no carve-out whose glob contains a word may be looser than its floor.
-- **Without `floors`, every tenant has the same small default:**
-
-  | Floor | Level | Why it holds for everyone |
-  | --- | --- | --- |
-  | a path containing `secrets` | L1 | A secret that leaks can't be taken back, in any organization. The word means one thing, so it holds almost nothing you didn't mean. |
-  | `actions.delete_data` | L1 | Deleting data can't be undone. |
-  | `actions.change_policy` | L2 | An agent loosening its own policy is the one change the policy can't judge, so a person approves it. |
-
-  It is small on purpose: a longer list of words floors paths nobody meant (`ehi` is in `src/vehicle.ts`, `sms` in `src/prisms.ts`), and what is sensitive is each organization's to say. Add your own words and actions for what you hold close: payments, customer records, sending, infrastructure.
-- **Yours only add to the default or tighten it.** For every key the gate and validate take the stricter of yours and the default's, so `secrets` stays L1 whatever you write. Validate fails a floor written looser than the default (`secrets: L2`, `delete_data: L3`, or `k8s-secrets: L3`, which names `secrets`), a level that isn't `L1` to `L4`, and any key under `floors` other than `actions` and `paths`.
-- **The gate fails closed** on floors it can't read: the PR gets no level, and the error says which key.
-
 ## The role workflow
 
 `lunareng/airlock-actions/.github/workflows/role.yml` is one whole role run, so a role's workflow in your policy repo is only its triggers and this call. It reads `roles/<role>/role.yaml` at the run's commit:
 - the run's token, MCP sessions and telemetry from Airlock;
 - the repositories it clones (on its token for those it writes to, on a read-only token for the rest);
-- `gh-read`, gh on that read-only token, only for a role whose file declares `run.clone_reads: [pull_requests]`, so its agent can read the pull requests of the repositories it only clones (allow it in `run.bash` like any command; validate flags the declaration as a widening);
+- `gh-read`, gh on that read-only token, only for a role whose file declares `run.clone_reads: [pull_requests]`, so its agent can read the pull requests of the repositories it only clones (allow it in `run.bash` like any command);
 - its model, turns, allowed tools and minutes.
 
 ```yaml
@@ -195,44 +108,6 @@ The file must be `.github/workflows/role-<role>.yml` on your policy repo's defau
 | `airlock-url` | `https://airlock.lunareng.com` | Airlock's origin. |
 | `git-email-domain` | `users.noreply.github.com` | Commits are by `<role>@<domain>`. |
 | `claude-code-version` | `2.1.304` | The Claude Code release the run installs. |
-
-## Validate
-
-`lunareng/airlock-actions/validate` checks your policy repo on its pull requests. It covers every `repos/*.yaml`, `AUTONOMY.yaml` and `roles/*/role.yaml`, against two things:
-- **the schemas Airlock publishes,** fetched at run time, so your repo keeps no copy;
-- **the rules every tenant shares:**
-  - your `config.yaml` floors read cleanly, and none is looser than the default ([Floors](#floors));
-  - no action or path above its floor;
-  - carve-outs only tighten;
-  - each repository file names its own repository;
-  - a role's repositories are your organization's, and the ones it writes to have a policy file;
-  - a role's brief and goals exist;
-  - an L4 judge runs in CI, with a check.
-
-Each problem is an error annotation on its file and line. With `base`, a level loosened since that commit, or a removed carve-out, is a problem too: a loosening waits for your human owner.
-
-```yaml
-on: pull_request
-permissions:
-  contents: read
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: lunareng/airlock-actions/validate@v1
-        with:
-          base: ${{ github.event.pull_request.base.sha }}
-```
-
-| Input | Default | |
-| --- | --- | --- |
-| `airlock-url` | `https://airlock.lunareng.com` | Where the schemas are published. |
-| `base` | `""` | A commit to compare levels with; any loosening since it is a problem. |
-
-Output `problems`: how many it found.
 
 ## The review
 
@@ -280,44 +155,6 @@ jobs:
 | `provider` | `claude` | `claude` or `codex` (the connected GitHub app). |
 | `codex-wait-seconds` | `900` | Maximum wait for a current-head app receipt. |
 | `model` | `claude-opus-5-5` | The Claude model; the Codex app chooses its own model. |
-
-## Validate
-
-`lunareng/airlock-actions/validate` checks your policy repo on its pull requests. It covers every `repos/*.yaml`, `AUTONOMY.yaml` and `roles/*/role.yaml`, against two things:
-- **the schemas Airlock publishes,** fetched at run time, so your repo keeps no copy;
-- **the rules every tenant shares:**
-  - your `config.yaml` floors read cleanly, and none is looser than the default ([Floors](#floors));
-  - no action or path above its floor;
-  - carve-outs only tighten;
-  - each repository file names its own repository;
-  - a role's repositories are your organization's, and the ones it writes to have a policy file;
-  - a role's brief and goals exist;
-  - an L4 judge runs in CI, with a check.
-
-Each problem is an error annotation on its file and line. With `base`, a level loosened since that commit, or a removed carve-out, is a problem too: a loosening waits for your human owner.
-
-```yaml
-on: pull_request
-permissions:
-  contents: read
-jobs:
-  validate:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: lunareng/airlock-actions/validate@v1
-        with:
-          base: ${{ github.event.pull_request.base.sha }}
-```
-
-| Input | Default | |
-| --- | --- | --- |
-| `airlock-url` | `https://airlock.lunareng.com` | Where the schemas are published. |
-| `base` | `""` | A commit to compare levels with; any loosening since it is a problem. |
-
-Output `problems`: how many it found.
 
 ## Stack maintenance (engine; rollout pending)
 
@@ -367,8 +204,7 @@ No dependencies: `src/` is what runs, on the runner's own Node.
 
 ```bash
 npm test                          # both steps against stand-ins for GitHub and Airlock, no network
-python3 test/gate/test_gate.py    # the gate's scoring, verdicts and re-run plan (needs pyyaml)
-python3 test/gate/test_policy.py  # its policy read, against a stand-in Airlock and GitHub on 127.0.0.1
+python3 test/review/test_rerun.py # the review's re-run plan
 ```
 
 CI also runs the action on a real runner against a stand-in Airlock (`.github/workflows/test.yml`). In that run, a job whose agent step fails still hands its token back, and the job's log shows the token only as `***`.
