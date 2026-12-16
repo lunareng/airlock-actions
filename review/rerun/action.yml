@@ -34,9 +34,9 @@ runs:
         EVENT: ${{ github.event_name }}
         PR: ${{ github.event.pull_request.number }}
         PASSED: ${{ inputs.passed }}
-        GATE: ${{ github.action_path }}/../../gate
+        REVIEW: ${{ github.action_path }}/..
       run: |
         # A re-run joins the push's concurrency group, so re-running an old head's job could cancel the new head's review.
         now="$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)" || { echo "::warning::could not read the PR's head; re-run the push-time check by hand"; exit 0; }
         if [ "$now" != "$HEAD" ]; then echo "::notice::the PR has moved past $HEAD; nothing to re-run"; exit 0; fi
-        python3 -I "$GATE/rerun.py" --job claude-review --passed "$PASSED" --wait-seconds 60 || echo "::warning::could not re-run the other claude-review row; re-run it by hand"
+        python3 -I "$REVIEW/rerun.py" --job claude-review --passed "$PASSED" --wait-seconds 60 || echo "::warning::could not re-run the other claude-review row; re-run it by hand"

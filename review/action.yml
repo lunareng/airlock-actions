@@ -192,8 +192,8 @@ runs:
       HEAD: ${{ github.event.pull_request.head.sha }}
       RUN_ID: ${{ github.run_id }}
       WAIT: ${{ inputs.rerun-wait-seconds }}
-      GATE: ${{ github.action_path }}/../gate
-    run: python3 -I "$GATE/rerun.py" --job claude-review --wait-only --wait-seconds "$WAIT" || echo "::warning::could not read the push-time run (does this job have actions:read?)"
+      REVIEW: ${{ github.action_path }}
+    run: python3 -I "$REVIEW/rerun.py" --job claude-review --wait-only --wait-seconds "$WAIT" || echo "::warning::could not read the push-time run (does this job have actions:read?)"
   # The verdict step: academy#117's judge rounds (only claude[bot]'s comments, only this head, the last line matched
   # whole) and api#1086 (claude-code-action's token exchange refuses a PR that changes a workflow).
   - name: verdict
